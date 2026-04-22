@@ -61,11 +61,19 @@ create table portfolio_journal (
   updated_at timestamptz not null default now()
 );
 
+-- 每日晨報表
+create table portfolio_briefings (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  data jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
 -- 啟用 Row Level Security(很重要:沒這個別人可能看到你的資料!)
 alter table portfolio_holdings enable row level security;
 alter table portfolio_history enable row level security;
 alter table portfolio_performance enable row level security;
 alter table portfolio_journal enable row level security;
+alter table portfolio_briefings enable row level security;
 
 -- 使用者只能讀寫自己的資料
 create policy "own_holdings" on portfolio_holdings
@@ -81,6 +89,10 @@ create policy "own_performance" on portfolio_performance
   with check (auth.uid() = user_id);
 
 create policy "own_journal" on portfolio_journal
+  for all using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create policy "own_briefings" on portfolio_briefings
   for all using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 ```

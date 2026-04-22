@@ -264,7 +264,34 @@ export async function pushJournal(config, journal) {
 }
 
 /**
- * 從雲端拉取所有資料(持股 + 歷史 + 績效 + 日誌)
+ * 推送晨報資料
+ */
+export async function pushBriefings(config, briefings) {
+  const client = getClient(config);
+  if (!client) return false;
+
+  const session = await getSession(config);
+  if (!session?.user) return false;
+
+  try {
+    const { error } = await client.from("portfolio_briefings").upsert(
+      {
+        user_id: session.user.id,
+        data: briefings,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id" }
+    );
+    if (error) throw error;
+    return true;
+  } catch (e) {
+    console.error("[Sync] Push briefings failed:", e);
+    return false;
+  }
+}
+
+/**
+ * 從雲端拉取所有資料(持股 + 歷史 + 績效 + 日誌 + 晨報)
  */
 export async function pullAllFromCloud(config) {
   const client = getClient(config);
@@ -276,11 +303,12 @@ export async function pullAllFromCloud(config) {
   const userId = session.user.id;
 
   try {
-    const [holdings, history, performance, journal] = await Promise.all([
+    const [holdings, history, performance, journal, briefings] = await Promise.all([
       client.from("portfolio_holdings").select("data, updated_at").eq("user_id", userId).maybeSingle(),
       client.from("portfolio_history").select("data, updated_at").eq("user_id", userId).maybeSingle(),
       client.from("portfolio_performance").select("data, updated_at").eq("user_id", userId).maybeSingle(),
       client.from("portfolio_journal").select("data, updated_at").eq("user_id", userId).maybeSingle(),
+      client.from("portfolio_briefings").select("data, updated_at").eq("user_id", userId).maybeSingle(),
     ]);
 
     return {
@@ -292,6 +320,8 @@ export async function pullAllFromCloud(config) {
       performanceUpdatedAt: performance.data?.updated_at || null,
       journal: journal.data?.data || null,
       journalUpdatedAt: journal.data?.updated_at || null,
+      briefings: briefings.data?.data || null,
+      briefingsUpdatedAt: briefings.data?.updated_at || null,
     };
   } catch (e) {
     console.error("[Sync] Pull all failed:", e);

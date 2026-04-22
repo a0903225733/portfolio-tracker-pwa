@@ -8,7 +8,7 @@ import {
   PieChart as PieIcon, Activity, Loader2, X, ExternalLink,
   Sparkles, Newspaper, BarChart3, RefreshCw, MessageCircle, Users,
   Rss, Clock, Server, Cloud, CloudOff, Settings, Mail, LogOut, Check,
-  Target, BookOpen, Bell, Gauge
+  Target, BookOpen, Bell, Gauge, Search, Zap, Sunrise
 } from "lucide-react";
 import {
   getSyncConfig, saveSyncConfig, clearSyncConfig,
@@ -21,8 +21,15 @@ import MacroWidget from "./MacroWidget.jsx";
 import TradingViewChart from "./TradingViewChart.jsx";
 import SentimentDashboard from "./SentimentDashboard.jsx";
 import AlertManager, { AlertBanner } from "./AlertManager.jsx";
+import DailyBriefing from "./DailyBriefing.jsx";
+import NewsFeed from "./NewsFeed.jsx";
 import { analyzeFeed, getSentimentDisplay } from "./sentiment.js";
 import { checkAlerts, sendBrowserNotification } from "./alerts.js";
+import { fetchAllQuotes } from "./quotes.js";
+import { searchStocks, ensureFullLists, getListStatus, TW_BUILTIN, US_BUILTIN } from "./stockSearch.js";
+
+const TW_BUILTIN_COUNT = TW_BUILTIN.length;
+const US_BUILTIN_COUNT = US_BUILTIN.length;
 
 const STORAGE_KEY = "portfolio:holdings:v1";
 const HISTORY_KEY = "portfolio:history:v1";
@@ -149,7 +156,7 @@ const getNewsLinks = (holding) => {
 };
 
 export default function PortfolioTracker() {
-  const [activeTab, setActiveTab] = useState("overview"); // overview | performance | journal | sentiment
+  const [activeTab, setActiveTab] = useState("briefing"); // briefing | overview | news | performance | journal | sentiment
   const [holdings, setHoldings] = useState([]);
   const [history, setHistory] = useState([]);
   const [performance, setPerformance] = useState(null);
@@ -174,6 +181,57 @@ export default function PortfolioTracker() {
   const pushTimerRef = useRef(null);
   const perfPushTimerRef = useRef(null);
   const journalPushTimerRef = useRef(null);
+
+  // 股價自動更新
+  const [quotesLoading, setQuotesLoading] = useState(false);
+  const [quotesLastUpdate, setQuotesLastUpdate] = useState(null);
+  const [quotesError, setQuotesError] = useState(null);
+
+  // 自動抓取所有持股的即時價格
+  const refreshQuotes = async (showLoading = true) => {
+    if (!holdings || holdings.length === 0) return;
+    if (showLoading) setQuotesLoading(true);
+    setQuotesError(null);
+    try {
+      const quotes = await fetchAllQuotes(holdings);
+      // 更新 holdings 的 currentPrice
+      const updated = holdings.map(h => {
+        const q = quotes[h.symbol];
+        if (q && !isNaN(q.price)) {
+          return { ...h, currentPrice: q.price, lastQuoteUpdate: q.timestamp };
+        }
+        return h;
+      });
+      const hasChange = updated.some((h, i) => h.currentPrice !== holdings[i].currentPrice);
+      if (hasChange) {
+        saveHoldings(updated);
+      }
+      setQuotesLastUpdate(Date.now());
+      // 計算抓到的數量
+      const fetchedCount = Object.keys(quotes).length;
+      if (fetchedCount === 0 && holdings.length > 0) {
+        setQuotesError("無法取得任何即時報價,請稍後再試");
+      } else if (fetchedCount < holdings.length) {
+        setQuotesError(`已更新 ${fetchedCount}/${holdings.length} 檔,部分代號抓取失敗`);
+      }
+    } catch (e) {
+      setQuotesError(`更新失敗:${e.message}`);
+    } finally {
+      setQuotesLoading(false);
+    }
+  };
+
+  // 打開 App 時自動抓一次(僅在 holdings 載入後)
+  useEffect(() => {
+    if (!loading && holdings.length > 0 && !quotesLastUpdate) {
+      refreshQuotes(false);
+    }
+  }, [loading, holdings.length]);
+
+  // App 啟動就預先抓完整股票清單(背景執行,不阻塞)
+  useEffect(() => {
+    ensureFullLists().catch(() => {});
+  }, []);
 
   // 初次載入:本地資料先顯示,再拉雲端合併
   useEffect(() => {
@@ -563,8 +621,14 @@ export default function PortfolioTracker() {
       <main className="max-w-6xl mx-auto px-6 py-6">
         {/* 主分頁導覽 */}
         <nav className="flex border-b hairline mb-8 -mx-6 px-6 overflow-x-auto">
+          <MainTab active={activeTab === "briefing"} onClick={() => setActiveTab("briefing")} icon={<Sunrise className="w-4 h-4" />}>
+            晨報
+          </MainTab>
           <MainTab active={activeTab === "overview"} onClick={() => setActiveTab("overview")} icon={<Wallet className="w-4 h-4" />}>
             資產總覽
+          </MainTab>
+          <MainTab active={activeTab === "news"} onClick={() => setActiveTab("news")} icon={<Newspaper className="w-4 h-4" />}>
+            即時新聞
           </MainTab>
           <MainTab active={activeTab === "performance"} onClick={() => setActiveTab("performance")} icon={<Target className="w-4 h-4" />}>
             績效追蹤
@@ -576,6 +640,14 @@ export default function PortfolioTracker() {
             市場情緒
           </MainTab>
         </nav>
+
+        {activeTab === "briefing" && (
+          <DailyBriefing holdings={holdings} macroData={macroData} />
+        )}
+
+        {activeTab === "news" && (
+          <NewsFeed holdings={holdings} />
+        )}
 
         {activeTab === "performance" && (
           <PerformanceTab
@@ -621,43 +693,61 @@ export default function PortfolioTracker() {
         </section>
 
         <section className="mb-16">
-          <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
             <h2 className="text-2xl font-light tracking-tight flex items-baseline gap-3">
               持股明細
               <span className="text-xs text-slate-400 mono uppercase tracking-widest">{holdings.length} positions</span>
             </h2>
-            <button
-              onClick={() => setShowForm(!showForm)}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 text-white text-sm hover:bg-slate-700 transition-colors"
-            >
-              <Plus className="w-4 h-4" /> 新增持股
-            </button>
+            <div className="flex items-center gap-2">
+              {holdings.length > 0 && (
+                <button
+                  onClick={() => refreshQuotes(true)}
+                  disabled={quotesLoading}
+                  className="inline-flex items-center gap-2 px-3 py-2 border hairline text-sm hover:bg-slate-50 disabled:opacity-50"
+                  title={quotesLastUpdate ? `最後更新 ${new Date(quotesLastUpdate).toLocaleTimeString("zh-TW")}` : ""}
+                >
+                  {quotesLoading
+                    ? <Loader2 className="w-4 h-4 animate-spin text-slate-500" />
+                    : <Zap className="w-4 h-4 text-slate-500" />
+                  }
+                  <span className="hidden sm:inline">更新報價</span>
+                </button>
+              )}
+              <button
+                onClick={() => setShowForm(!showForm)}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 text-white text-sm hover:bg-slate-700 transition-colors"
+              >
+                <Plus className="w-4 h-4" /> 新增持股
+              </button>
+            </div>
           </div>
 
-          {showForm && (
-            <div className="border hairline p-6 mb-6 bg-slate-50">
-              <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-                <Input label="代號" value={form.symbol} onChange={v => setForm({ ...form, symbol: v })} placeholder="AAPL / 2330" />
-                <Input label="名稱" value={form.name} onChange={v => setForm({ ...form, name: v })} placeholder="Apple / 台積電" />
-                <div>
-                  <label className="block text-xs uppercase tracking-wider text-slate-500 mono mb-1">市場</label>
-                  <select
-                    value={form.market}
-                    onChange={e => setForm({ ...form, market: e.target.value })}
-                    className="w-full px-3 py-2 border hairline bg-white text-sm focus:outline-none focus:border-slate-900"
-                  >
-                    {MARKETS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-                  </select>
-                </div>
-                <Input label="股數" type="number" value={form.shares} onChange={v => setForm({ ...form, shares: v })} placeholder="100" />
-                <Input label="均價" type="number" value={form.avgCost} onChange={v => setForm({ ...form, avgCost: v })} placeholder="150.00" />
-                <Input label="現價" type="number" value={form.currentPrice} onChange={v => setForm({ ...form, currentPrice: v })} placeholder="165.00" />
-              </div>
-              <div className="flex gap-2 mt-4">
-                <button onClick={addHolding} className="px-4 py-2 bg-slate-900 text-white text-sm hover:bg-slate-700">確認新增</button>
-                <button onClick={() => setShowForm(false)} className="px-4 py-2 border hairline text-sm hover:bg-slate-100">取消</button>
-              </div>
+          {quotesError && (
+            <div className="mb-4 border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
+              ⚠️ {quotesError}
             </div>
+          )}
+          {quotesLastUpdate && !quotesError && (
+            <div className="mb-4 text-[11px] text-slate-400 mono uppercase tracking-wider flex items-center gap-1">
+              <Clock className="w-3 h-3" /> 報價更新於 {new Date(quotesLastUpdate).toLocaleTimeString("zh-TW")} · 台股約 15 分鐘延遲
+            </div>
+          )}
+
+          {showForm && (
+            <StockSearchForm
+              onAdd={(payload) => {
+                const next = [...holdings, {
+                  id: Date.now().toString(),
+                  ...payload,
+                  addedAt: new Date().toISOString()
+                }];
+                saveHoldings(next);
+                setShowForm(false);
+                // 加入後立即拉最新價
+                setTimeout(() => refreshQuotes(true), 100);
+              }}
+              onCancel={() => setShowForm(false)}
+            />
           )}
 
           {holdings.length === 0 ? (
@@ -1784,6 +1874,234 @@ function MainTab({ active, onClick, icon, children }) {
     >
       {icon} {children}
     </button>
+  );
+}
+
+function StockSearchForm({ onAdd, onCancel }) {
+  const [query, setQuery] = useState("");
+  const [suggestions, setSuggestions] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [shares, setShares] = useState("");
+  const [avgCost, setAvgCost] = useState("");
+  const [listStatus, setListStatus] = useState(getListStatus());
+  const searchTimerRef = useRef(null);
+
+  // 每秒更新一次清單載入狀態
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setListStatus(getListStatus());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Debounced 搜尋
+  useEffect(() => {
+    if (!query || query.length < 1) {
+      setSuggestions([]);
+      return;
+    }
+    if (selected && query === selected.displayName) return;
+
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const results = await searchStocks(query);
+        setSuggestions(results);
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setSearching(false);
+      }
+    }, 300);
+
+    return () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    };
+  }, [query, selected]);
+
+  const handleSelect = (item) => {
+    setSelected(item);
+    setQuery(item.displayName);
+    setSuggestions([]);
+  };
+
+  const handleSubmit = () => {
+    if (!selected) {
+      alert("請先從下拉清單選擇股票");
+      return;
+    }
+    if (!shares || !avgCost) {
+      alert("請填寫股數與成本");
+      return;
+    }
+    onAdd({
+      symbol: selected.symbol,
+      name: selected.name,
+      market: selected.market,
+      shares: parseFloat(shares),
+      avgCost: parseFloat(avgCost),
+      currentPrice: parseFloat(avgCost), // 先用成本當預設價,自動更新會馬上覆蓋
+    });
+  };
+
+  const clearSelection = () => {
+    setSelected(null);
+    setQuery("");
+  };
+
+  return (
+    <div className="border hairline p-6 mb-6 bg-slate-50">
+      <div className="space-y-4">
+        {/* 搜尋欄 */}
+        <div>
+          <label className="block text-xs uppercase tracking-wider text-slate-500 mono mb-1 flex items-center gap-1">
+            <Search className="w-3 h-3" /> 搜尋股票(代號或名稱)
+          </label>
+          <div className="relative">
+            <input
+              type="text"
+              value={query}
+              onChange={e => {
+                setQuery(e.target.value);
+                if (selected) setSelected(null);
+              }}
+              placeholder="例:2330、台積電、AAPL、Apple、BTC"
+              className="w-full px-3 py-2 border hairline bg-white text-sm focus:outline-none focus:border-slate-900"
+              autoFocus
+            />
+            {selected && (
+              <button
+                onClick={clearSelection}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {/* 下拉清單 */}
+          {suggestions.length > 0 && !selected && (
+            <div className="mt-1 border hairline bg-white max-h-64 overflow-y-auto">
+              {suggestions.map((item, i) => (
+                <button
+                  key={i}
+                  onClick={() => handleSelect(item)}
+                  className="w-full px-3 py-2 text-left hover:bg-slate-100 border-b hairline last:border-0 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium flex items-center gap-2">
+                      <span className="mono">{item.symbol}</span>
+                      <span className="text-slate-600">{item.name}</span>
+                    </div>
+                    {item.category && (
+                      <div className="text-[10px] text-slate-400 mono uppercase tracking-wider mt-0.5">
+                        {item.category}
+                      </div>
+                    )}
+                  </div>
+                  <span className="text-[10px] mono uppercase tracking-wider text-slate-500 border hairline px-1.5 py-0.5 shrink-0">
+                    {MARKETS.find(m => m.id === item.market)?.label || item.market}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {searching && (
+            <div className="mt-2 text-xs text-slate-400 flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" /> 搜尋中...
+            </div>
+          )}
+
+          {query.length >= 1 && !searching && suggestions.length === 0 && !selected && (
+            <div className="mt-2 text-xs text-slate-400">
+              沒有找到相符的股票。請試試其他關鍵字,或直接輸入完整代號。
+            </div>
+          )}
+
+          {/* 清單載入狀態 */}
+          <div className="mt-2 text-[10px] text-slate-400 mono uppercase tracking-wider flex items-center gap-1">
+            {listStatus.loaded ? (
+              <>
+                <Check className="w-2.5 h-2.5 text-emerald-600" />
+                <span>完整清單已載入 · 台股 {listStatus.twCount} 檔 · 美股 {listStatus.usCount} 檔</span>
+              </>
+            ) : listStatus.loading ? (
+              <>
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                <span>背景載入完整清單中,稍後會有更多選擇</span>
+              </>
+            ) : (
+              <>
+                <Clock className="w-2.5 h-2.5" />
+                <span>目前使用內建精選清單(含 {TW_BUILTIN_COUNT}+ 檔台股、{US_BUILTIN_COUNT}+ 檔美股)</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* 已選股票預覽 */}
+        {selected && (
+          <div className="border hairline bg-white p-3 flex items-center justify-between">
+            <div>
+              <div className="text-sm font-medium">
+                <span className="mono">{selected.symbol}</span> · {selected.name}
+              </div>
+              <div className="text-xs text-slate-400 mono uppercase tracking-wider mt-0.5">
+                {MARKETS.find(m => m.id === selected.market)?.label} {selected.category && `· ${selected.category}`}
+              </div>
+            </div>
+            <Check className="w-4 h-4 text-emerald-600" />
+          </div>
+        )}
+
+        {/* 股數 + 成本 */}
+        {selected && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs uppercase tracking-wider text-slate-500 mono mb-1">股數</label>
+              <input
+                type="number"
+                value={shares}
+                onChange={e => setShares(e.target.value)}
+                placeholder="100"
+                className="w-full px-3 py-2 border hairline bg-white text-sm focus:outline-none focus:border-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs uppercase tracking-wider text-slate-500 mono mb-1">平均成本</label>
+              <input
+                type="number"
+                step="0.01"
+                value={avgCost}
+                onChange={e => setAvgCost(e.target.value)}
+                placeholder="150.00"
+                className="w-full px-3 py-2 border hairline bg-white text-sm focus:outline-none focus:border-slate-900"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="text-[11px] text-slate-500 leading-relaxed bg-white border hairline p-2">
+          💡 只要輸入<strong>股數</strong>與<strong>成本</strong>,現價會自動從網路抓取並持續更新
+        </div>
+
+        <div className="flex gap-2">
+          <button
+            onClick={handleSubmit}
+            disabled={!selected || !shares || !avgCost}
+            className="px-4 py-2 bg-slate-900 text-white text-sm hover:bg-slate-700 disabled:bg-slate-400"
+          >
+            確認新增
+          </button>
+          <button onClick={onCancel} className="px-4 py-2 border hairline text-sm hover:bg-white">
+            取消
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
