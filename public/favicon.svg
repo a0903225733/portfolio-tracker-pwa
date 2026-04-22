@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- 背景 -->
+  <rect width="512" height="512" rx="112" fill="#0f172a"/>
+
+  <!-- 折線圖示意(簡約風格) -->
+  <g stroke="#ffffff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <polyline points="112,340 192,280 272,312 352,220 400,168"/>
+  </g>
+
+  <!-- 端點圓 -->
+  <g fill="#ffffff">
+    <circle cx="112" cy="340" r="12"/>
+    <circle cx="192" cy="280" r="12"/>
+    <circle cx="272" cy="312" r="12"/>
+    <circle cx="352" cy="220" r="12"/>
+    <circle cx="400" cy="168" r="14"/>
+  </g>
+
+  <!-- 底部基線 -->
+  <line x1="96" y1="400" x2="416" y2="400" stroke="#475569" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- 小圓點代表刻度 -->
+  <g fill="#475569">
+    <circle cx="112" cy="400" r="4"/>
+    <circle cx="192" cy="400" r="4"/>
+    <circle cx="272" cy="400" r="4"/>
+    <circle cx="352" cy="400" r="4"/>
+  </g>
+</svg>
